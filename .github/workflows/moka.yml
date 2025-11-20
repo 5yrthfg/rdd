@@ -1,0 +1,48 @@
+name: nopa-session
+
+on:
+  workflow_dispatch:
+
+jobs:
+  session:
+    runs-on: windows-latest
+    timeout-minutes: 3600
+
+    steps:
+      - name: Enable RDP Access
+        run: |
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 0 -Force
+          netsh advfirewall firewall add rule name="rdp3389" dir=in action=allow protocol=TCP localport=3389
+
+      - name: Make User
+        run: |
+          $user = "nodeuser"
+          $pass = -join ((48..57)+(65..90)+(97..122) | Get-Random -Count 12 | % {[char]$_})
+          $secure = ConvertTo-SecureString $pass -AsPlainText -Force
+          New-LocalUser -Name $user -Password $secure -AccountNeverExpires
+          Add-LocalGroupMember Administrators $user
+          Add-LocalGroupMember "Remote Desktop Users" $user
+          echo "USR=$user" >> $env:GITHUB_ENV
+          echo "PWD=$pass" >> $env:GITHUB_ENV
+
+      - name: Install Tailscale
+        run: |
+          $url="https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
+          $msi="$env:TEMP\ts.msi"
+          Invoke-WebRequest $url -OutFile $msi
+          Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /quiet /norestart" -Wait
+
+      - name: Connect TS
+        run: |
+          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey=${{ secrets.TS_KEY }} --hostname=runner-$env:GITHUB_RUN_ID
+          $ip=$null
+          for ($i=0;$i -lt 10 -and !$ip;$i++){
+            $ip = (& "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4).Trim()
+            Start-Sleep 4
+          }
+          if (-not $ip){exit 1}
+          echo "TSIP=$ip" >> $env:GITHUB_ENV
+
+      - name: Keep Alive
+        run: while ($true){Start-Sleep 300}
